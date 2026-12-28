@@ -109,7 +109,10 @@ async function api(url,options={},retry=true){
     localStorage.removeItem('study-session');profile=null;renderShell();
   }
   if(!r.ok){let data={};try{data=await r.json();}catch{}throw new Error(data.error||`Request failed (${r.status})`);}
-  return r.json();
+  const body=await r.text();
+  if(!body.trim())throw new Error(`Server returned an empty response (HTTP ${r.status}). Please check Render logs.`);
+  try{return JSON.parse(body);}
+  catch{throw new Error(`Server returned an unreadable response (HTTP ${r.status}). Please check Render logs.`);}
 }
 const post=(url,body={})=>api(url,{method:'POST',body});
 function renderShell(){
