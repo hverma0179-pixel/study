@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="hi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>StudyNest Personal</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <header><div class="brand">StudyNest <span>Personal</span></div><p>PDF से नोट्स और अभ्यास</p></header>
+  <main>
+    <aside>
+      <section class="card">
+        <h2>नई PDF</h2>
+        <p id="config" class="muted">Vision model की स्थिति जाँच रहे हैं…</p>
+        <form id="upload">
+          <label>नोट्स का नाम <input name="title" placeholder="जैसे Chemical Reactions"></label>
+          <label>नोट्स की भाषा
+            <select name="language"><option>Bilingual</option><option>Hindi</option><option>English</option></select>
+          </label>
+          <label>PDF चुनें <input name="pdf" type="file" accept=".pdf,application/pdf" required></label>
+          <p class="muted">हर पेज की तस्वीर इस कंप्यूटर पर चल रहे Ollama vision model से पढ़ी जाएगी।</p>
+          <button type="submit" id="submit">Vision model से नोट्स बनाएँ</button>
+        </form>
+      </section>
+      <section class="card"><h2>मेरी PDF</h2><div id="library"></div></section>
+    </aside>
+    <article id="workspace" class="card"><h1>पढ़ाई शुरू करें</h1><p class="muted">PDF अपलोड करें या अपनी सहेजी हुई PDF खोलें।</p></article>
+  </main>
+  <div id="message" role="status" aria-live="polite"></div>
+</body>
+</html>
