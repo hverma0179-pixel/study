@@ -1,3 +1,4 @@
+import { mountPersonal } from './personal.js';
 const paths={
   grid:'<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
   book:'<path d="M3 5.5c4-1.5 6.5-.5 9 1.5 2.5-2 5-3 9-1.5v13c-4-1.4-6.5-.5-9 1.5-2.5-2-5-2.9-9-1.5zM12 7v13"/>',
@@ -20,7 +21,7 @@ const paths={
 };
 const icon=n=>`<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${paths[n]||''}</svg>`;
 const en={
-  workspace:'WORKSPACE',workspaceCrumb:'Workspace',overview:'Overview',notes:'My notes',tests:'Practice tests',admin:'Admin reports',
+  personal:'Personal Gemini',workspace:'WORKSPACE',workspaceCrumb:'Workspace',overview:'Overview',notes:'My notes',tests:'Practice tests',admin:'Admin reports',
   tipTitle:'Study tip',tipText:'Revise a topic, then try its quiz to check your understanding.',profile:'Study profile',
   enter:'Enter name',learner:'Learner',heroTag:'STUDY WORKSPACE',heroTitle:'Turn notes into exam-ready revision.',
   heroText:'Upload your PDF, organize every topic into short notes, and practice with timed MCQs.',
@@ -51,7 +52,7 @@ const en={
   localMode:'Local workspace',hostedMode:'Connected workspace',close:'Close',loading:'Loading…'
 };
 const hi={
-  workspace:'कार्यस्थल',workspaceCrumb:'कार्यस्थल',overview:'अवलोकन',notes:'मेरे नोट्स',tests:'अभ्यास टेस्ट',admin:'एडमिन रिपोर्ट',
+  personal:'निजी Gemini',workspace:'कार्यस्थल',workspaceCrumb:'कार्यस्थल',overview:'अवलोकन',notes:'मेरे नोट्स',tests:'अभ्यास टेस्ट',admin:'एडमिन रिपोर्ट',
   tipTitle:'पढ़ाई का सुझाव',tipText:'पहले टॉपिक पढ़ें, फिर समझ जाँचने के लिए उसका टेस्ट दें।',profile:'स्टडी प्रोफ़ाइल',
   enter:'नाम लिखें',learner:'विद्यार्थी',heroTag:'स्टडी वर्कस्पेस',heroTitle:'अपने नोट्स को परीक्षा की तैयारी में बदलें।',
   heroText:'PDF अपलोड करें, हर टॉपिक के छोटे नोट्स बनाएँ और समय के साथ MCQ अभ्यास करें।',
@@ -86,8 +87,8 @@ const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 let lang=localStorage.getItem('study-lang')||(navigator.language.startsWith('hi')?'hi':'en');
 const t=k=>(lang==='hi'?hi:en)[k]||en[k]||k;
 let config={hosted:false,ai:false,maxPdfMB:40},profile=null,docs=[],sample=null,attempts=[],view='overview',currentDoc=null,quiz=null,quizTimer=null,pollTimer=null;
-let pending=null,authMode='login',toastTimer;
-const navItems=[['overview','grid'],['notes','book'],['tests','clipboard'],['admin','chart']];
+let pending=null,authMode='login',toastTimer,personalCleanup=null;
+const navItems=[['overview','grid'],['notes','book'],['tests','clipboard'],['personal','sparkles'],['admin','chart']];
 function toast(msg){const el=$('#toast');el.textContent=msg;el.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.classList.remove('show'),4500);}
 const button=(label,action,ic='',cls='btn-primary',extra='')=>`<button type="button" class="btn ${cls}" data-action="${action}" ${extra}>${ic?icon(ic):''}${esc(label)}</button>`;
 function headers(){
@@ -119,7 +120,7 @@ function renderShell(){
   document.documentElement.lang=lang;
   document.querySelectorAll('[data-i18n]').forEach(e=>e.textContent=t(e.dataset.i18n));
   document.querySelectorAll('[data-icon]').forEach(e=>{e.innerHTML=icon(e.dataset.icon);});
-  $('#navigation').innerHTML=navItems.filter(([k])=>k!=='admin'||!profile||profile.admin).map(([k,i])=>
+  $('#navigation').innerHTML=navItems.filter(([k])=>k==='personal'?!!profile?.admin:k!=='admin'||!profile||profile.admin).map(([k,i])=>
     `<button class="nav-item ${(view===k||(view==='doc'&&k==='notes')||(['quiz','result'].includes(view)&&k==='tests'))?'active':''}" data-action="nav" data-view="${k}">${icon(i)}${esc(t(k))}</button>`).join('');
   const crumb=view==='doc'?t('notes'):['quiz','result'].includes(view)?t('tests'):t(view);
   $('#crumb').textContent=crumb;
@@ -128,7 +129,7 @@ function renderShell(){
   $('#topAvatar').textContent=initial;$('#sideAvatar').textContent=initial;
   $('#languageLabel').textContent=lang==='hi'?'English':'हिन्दी';
 }
-function go(v){view=v;$('#sidebar').classList.remove('open');closeModal();renderShell();render();window.scrollTo(0,0);}
+function go(v){personalCleanup?.();personalCleanup=null;view=v;$('#sidebar').classList.remove('open');closeModal();renderShell();render();window.scrollTo(0,0);}
 function modal(title,content){
   $('#modalRoot').innerHTML=`<div class="modal-back" id="modalBack"><section class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="modal-header"><h2>${esc(title)}</h2><button class="icon-button" data-action="close" aria-label="${esc(t('close'))}">${icon('close')}</button></div>${content}</section></div>`;
   setTimeout(()=>$('#modalRoot input, #modalRoot select, #modalRoot button[type=submit]')?.focus(),30);
@@ -213,8 +214,17 @@ function table(head,rows){return rows.length?`<div class="table-wrap"><table><th
   <tbody>${rows.map(r=>`<tr>${r.map(c=>`<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`:`<div class="empty">${t('noData')}</div>`;}
 function render(){if(view==='overview')$('#main').innerHTML=overview();else if(view==='notes')$('#main').innerHTML=notes();
   else if(view==='doc')$('#main').innerHTML=docView(currentDoc);else if(view==='tests')$('#main').innerHTML=testsView();
-  else if(view==='quiz')renderQuiz();else if(view==='result')renderResult();else if(view==='admin')loadAdmin();}
+  else if(view==='quiz')renderQuiz();else if(view==='result')renderResult();else if(view==='admin')loadAdmin();
+  else if(view==='personal'){
+    personalCleanup?.();personalCleanup=mountPersonal($('#main'),{api,notify:toast,download:downloadPersonal});
+  }}
 
+async function downloadPersonal(url,name){
+  const r=await fetch(url,{headers:headers()});
+  if(!r.ok)throw new Error('PDF download failed.');
+  const objectUrl=URL.createObjectURL(await r.blob()),link=document.createElement('a');
+  link.href=objectUrl;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(objectUrl),1000);
+}
 function uploadModal(){
   const opts=(a,selected)=>a.map(v=>`<option ${v===selected?'selected':''} value="${esc(v)}">${esc(v)}</option>`).join('');
   modal(t('uploadTitle'),`<form id="uploadForm" class="form-stack">
@@ -359,7 +369,7 @@ document.addEventListener('click',async e=>{
     if(a==='close'){closeModal();pending=null;}
     else if(a==='nav'){
       if(quiz&&view==='quiz'&&!confirm('Leave this test? It can be resumed after reloading this page.'))return;
-      const v=b.dataset.view;if(v==='admin')requireProfile(()=>go('admin'));else go(v);
+      const v=b.dataset.view;if(v==='admin'||v==='personal')requireProfile(()=>go(v));else go(v);
     }else if(a==='upload')requireProfile(uploadModal);
     else if(a==='practice')go('tests');
     else if(a==='open-doc')await openDoc(b.dataset.id);
