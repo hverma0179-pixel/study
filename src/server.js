@@ -38,7 +38,7 @@ const event=async(owner,type,detail={})=>{
   await store.put('event',id,owner,{id,type,detail,at:new Date().toISOString()});
 };
 const publicDoc=d=>({...d,topics:(d.topics||[]).map(t=>({
-  id:t.id,title:t.title,page:t.page,bullets:t.bullets,questionCount:t.questions?.length||0
+  id:t.id,title:t.title,page:t.page,bullets:t.bullets,source:t.source,questionCount:t.questions?.length||0
 }))});
 const summary=d=>({id:d.id,name:d.name,grade:d.grade,board:d.board,subject:d.subject,
   status:d.status,engine:d.engine,done:d.done,total:d.total,createdAt:d.createdAt,
@@ -158,7 +158,8 @@ app.post('/api/docs/:id/resume',route(async(req,res)=>{
   if (row.payload.status==='ready') return fail(res,400,'Notes पहले से तैयार हैं।');
   if (row.payload.chunked) {await imports.resume(row.id,req.identity.id);return res.json({ok:true});}
   if (!running.has(row.id)) {
-    const d={...row.payload,status:'queued',error:''};
+    const restart=!row.payload.topics?.length && row.payload.done>=row.payload.total;
+    const d={...row.payload,...(restart?{done:0,skippedPages:[]}:{}),status:'queued',error:''};
     await store.put('doc',row.id,req.identity.id,d);
     enqueue(row.id,req.identity.id);
   }
