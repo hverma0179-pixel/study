@@ -81,3 +81,8 @@ Google Gemini API की वर्तमान शर्तें 18 वर्�
 ```sh
 npm test
 ```
+
+
+## Personal local vision workspace
+
+See [personal/README.md](personal/README.md) for the local PDF image reader and quiz app.
