@@ -86,3 +86,12 @@ npm test
 ## Personal PDF workspace
 
 See [personal/README.md](personal/README.md) for Gemini and optional local Ollama setup.
+
+
+## Render पर निजी Gemini workspace
+
+Hosted StudyNest में **Personal Gemini** मेन्यू existing admin account को दिखता है। उसी account से PDF अपलोड करें। PDF, प्रगति, नोट्स और टेस्ट परिणाम मौजूदा PostgreSQL/Supabase database में सहेजे जाते हैं।
+
+Render → अपने Web Service → Environment में GEMINI_API_KEY डालें। वैकल्पिक GEMINI_MODEL का डिफ़ॉल्ट gemini-3.5-flash-lite है। ADMIN_EMAILS में अपने मौजूदा admin account का email और DATABASE_URL, SUPABASE_URL, SUPABASE_ANON_KEY में पहले से इस्तेमाल किए जा रहे मान रखें। फिर नया deploy करें।
+
+Gemini को हर पेज की तस्वीर भेजी जाती है। मुफ़्त tier में सामग्री Google के उत्पाद सुधार में इस्तेमाल हो सकती है। Google की वर्तमान API शर्तें और quota देखें। https://aistudio.google.com/docs/terms
