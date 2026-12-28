@@ -124,39 +124,57 @@ async function makeOCR() {
   return createWorker(['eng','hin'],1,{langPath:languageDir,cachePath:languageDir});
 }
 
-export async function processPDF(bytes, context, previous, onProgress) {
-  const count=await inspectPDF(bytes);
+// Keep extraction ordered and overlap at most two remote AI requests.
+export async function processPDF(bytes, context, previous, onProgress, options={}) {
+  const count=await inspectPDF(bytes), offset=options.pageOffset||0;
   let topics=[...(previous?.topics || [])], done=previous?.done || 0, ocr=null, pdf=null, loadingTask=null;
   let skippedPages=[...(previous?.skippedPages || [])];
+  const pending=[];
+  const parallel=['cloudflare','ollama','pool'].includes(context.engine)?2:1;
+  const commit=async()=>{
+    const item=pending.shift(), result=await item.result;
+    if (result.error) throw result.error;
+    if (!result.topics.length) skippedPages.push(item.page+offset);
+    topics.push(...result.topics); done=item.page;
+    await onProgress({topics,done,total:count,skippedPages});
+  };
   try {
     loadingTask=getDocument({data:new Uint8Array(bytes),useSystemFonts:true});
     pdf=await loadingTask.promise;
     for (let page=done+1;page<=count;page++) {
-      let added;
-      {
-        const p=await pdf.getPage(page);
-        const content=await p.getTextContent();
-        let text=content.items.map(i=>i.str+(i.hasEOL?'\n':' ')).join('');
-        if (text.trim().length<35) {
-          if (!ocr) ocr=await makeOCR();
-          const {createCanvas}=await import('@napi-rs/canvas');
-          const viewport=p.getViewport({scale:1.8});
-          const canvas=createCanvas(Math.ceil(viewport.width),Math.ceil(viewport.height));
-          await p.render({canvasContext:canvas.getContext('2d'),viewport,canvas}).promise;
-          text=(await ocr.recognize(canvas.toBuffer('image/png'))).data.text;
-        }
-        if (!text.trim()) added=[];
-        else if (context.engine==='cloudflare') added=cleanTopics(await askCloudflare(text,context),page);
-        else if (context.engine==='ollama') added=cleanTopics(await askOllama(text,context),page);
-        else added=extractTopics(text,page);
+      const p=await pdf.getPage(page);
+      const content=await p.getTextContent();
+      let text=content.items.map(i=>i.str+(i.hasEOL?'\n':' ')).join('');
+      if (text.trim().length<35) {
+        if (!ocr) ocr=await makeOCR();
+        const {createCanvas}=await import('@napi-rs/canvas');
+        const viewport=p.getViewport({scale:1.8});
+        const canvas=createCanvas(Math.ceil(viewport.width),Math.ceil(viewport.height));
+        await p.render({canvasContext:canvas.getContext('2d'),viewport,canvas}).promise;
+        text=(await ocr.recognize(canvas.toBuffer('image/png'))).data.text;
       }
-      if (!added.length) skippedPages.push(page);
-      topics.push(...added); done=page;
-      await onProgress({topics,done,total:count,skippedPages});
+      p.cleanup();
+      const result=(async()=>{
+        if (!text.trim()) return [];
+        if (context.engine==='pool') {
+          const primary=(page+offset)%2===0?askCloudflare:askOllama;
+          const secondary=primary===askCloudflare?askOllama:askCloudflare;
+          let result;
+          try {result=await primary(text,context);} catch {result=await secondary(text,context);}
+          return cleanTopics(result,page+offset);
+        }
+        if (context.engine==='cloudflare') return cleanTopics(await askCloudflare(text,context),page+offset);
+        if (context.engine==='ollama') return cleanTopics(await askOllama(text,context),page+offset);
+        return extractTopics(text,page+offset);
+      })().then(topics=>({topics}),error=>({error}));
+      pending.push({page,result});
+      if (pending.length>=parallel) await commit();
     }
-    if (!topics.length) throw new Error('PDF में पढ़ने योग्य सामग्री नहीं मिली। साफ़ स्कैन अपलोड करें।');
+    while (pending.length) await commit();
+    if (!topics.length && !options.allowEmpty) throw new Error('PDF में पढ़ने योग्य सामग्री नहीं मिली। साफ़ स्कैन अपलोड करें।');
     return {topics,done,total:count,skippedPages};
   } finally {
+    await Promise.all(pending.map(p=>p.result));
     if (ocr) await ocr.terminate();
     if (loadingTask) await loadingTask.destroy();
   }
