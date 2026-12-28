@@ -1,3 +1,4 @@
+import { installPersonalRoutes } from './personal-routes.js';
 import 'dotenv/config';
 import express from 'express';
 import multer from 'multer';
@@ -232,6 +233,7 @@ app.get('/api/admin',route(async(req,res)=>{
     attempts:attempts.map(a=>{const {results,...r}=a.payload;return {...r,student:names[a.owner]||'Learner'};}),
     events:events.map(e=>({...e.payload,student:names[e.owner]||'Learner'}))});
 }));
+await installPersonalRoutes(app,{store,route,fail,isAdmin,event,upload,limitMB});
 app.use(express.static(path.join(root,'public')));
 app.get('/{*path}',(_req,res)=>res.sendFile(path.join(root,'public','index.html')));
 app.use((err,_req,res,_next)=>{
