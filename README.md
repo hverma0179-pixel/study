@@ -83,6 +83,6 @@ npm test
 ```
 
 
-## Personal local vision workspace
+## Personal PDF workspace
 
-See [personal/README.md](personal/README.md) for the local PDF image reader and quiz app.
+See [personal/README.md](personal/README.md) for Gemini and optional local Ollama setup.
