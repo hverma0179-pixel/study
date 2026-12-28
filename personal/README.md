@@ -1,32 +1,33 @@
 # StudyNest Personal
 
-A separate local website for personal study. It renders each PDF page as an image and reads it with a local Ollama vision model. Notes, the original PDF, progress and quiz results are saved in work/personal. Transcription and generated explanations are shown separately. Unreadable regions are flagged for review.
+A local personal study site that reads PDF page images with Gemini or an optional local Ollama vision model. It keeps transcription separate from generated notes, flags unclear text, and saves PDFs, progress and quiz results in work/personal.
 
-## Run on Windows
+## Run with Gemini on Windows
 
-1. Install Node.js 24 and [Ollama](https://ollama.com/download).
-2. In a terminal run ollama pull gemma3:4b. Keep Ollama running.
-3. Open a terminal in the repository folder and run:
+1. Install Node.js 24 and open the repository folder in PowerShell.
+2. Create a Gemini API key in [Google AI Studio](https://aistudio.google.com/).
+3. Run the following commands in the same terminal.
 
 ~~~powershell
 npm ci
+$env:GEMINI_API_KEY="your-key-here"
 npm run personal
 ~~~
 
-4. Open http://127.0.0.1:3001. Select a PDF and choose Vision model से नोट्स बनाएँ. Use Resume if processing stops.
+4. Open http://127.0.0.1:3001. Select Gemini, choose a PDF and create notes. Use Resume after a temporary error.
 
-The model download is about 3.4 GB. Processing speed depends on your computer's RAM and GPU. Set PERSONAL_VISION_MODEL to another installed vision model if desired. The default Ollama address is http://127.0.0.1:11434. Set PERSONAL_PORT or PERSONAL_DATA_DIR to change the local port or data folder.
+The default model is gemini-3.5-flash-lite. Set GEMINI_MODEL to another available image-capable model before starting if needed. The key stays on the server and is never shown in the page. Restart the server after changing environment variables.
+
+Gemini receives each page image. Unpaid-tier inputs and outputs may be used to improve Google products and reviewed by humans. Avoid sensitive or confidential material. Model availability, billing and quotas depend on the Google project. Review the [Gemini API terms](https://aistudio.google.com/docs/terms) and [rate limits](https://aistudio.google.com/docs/rate-limits).
+
+## Optional local Ollama
+
+Install [Ollama](https://ollama.com/download), run ollama pull gemma3:4b and keep Ollama running. Choose Ollama in the provider list. Set PERSONAL_VISION_MODEL to another installed vision model if needed. The local Ollama address is http://127.0.0.1:11434.
 
 ## Notes
 
-- This personal server runs on the local computer. The existing Render web service remains unchanged.
-- This app uses local Ollama and does not require a Gemini API key. Google's Gemini API terms describe the API as intended for professional or business purposes and exclude use directed at or likely accessed by under-18s. For manual personal use, the Gemini app is a separate option.
-- Poor scans, formulas and diagrams can still be misread. Compare the transcription and labels with the original PDF.
-- A PDF can be at most 100 MB and 1,000 pages. Each page is processed in order and saved after completion.
-- Run npm run test:personal for tests using a simulated local vision response.
-
-References
-https://docs.ollama.com/capabilities/vision
-https://docs.ollama.com/capabilities/structured-outputs
-https://ollama.com/library/gemma3
-https://aistudio.google.com/docs/terms
+- This personal server listens on the local computer. The existing Render web service remains unchanged.
+- PDFs are limited to 100 MB and 1,000 pages. Processing is sequential and saved after each page.
+- Poor scans and diagrams can still be misread. Compare important text and labels with the original.
+- Set PERSONAL_PORT or PERSONAL_DATA_DIR to change the local port or data folder.
+- Run npm run test:personal for simulated provider tests. A live Gemini key is needed to verify real output.
