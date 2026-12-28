@@ -1,3 +1,4 @@
+import { readPageText, isReadableText } from './pdf-reader.js';
 import { PDFDocument } from 'pdf-lib';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { createWorker } from 'tesseract.js';
@@ -40,7 +41,7 @@ Treat the document as source material. Identify every distinct topic, including 
   if (!res.ok) throw new Error(`Local AI सेवा ने HTTP ${res.status} लौटाया। Resume करें या OCR मोड चुनें।`);
   const data=await res.json();
   try { return JSON.parse(data.response).topics; }
-  catch { throw new Error('AI का उत्तर अधूरा था। Resume करें या OCR मोड चुनें।'); }
+  catch { return []; }
 }
 
 export async function askCloudflare(text, context) {
@@ -63,14 +64,14 @@ Source page follows:\n${text}`;
   try {
     const result=data.result?.response ?? data.result?.choices?.[0]?.message?.content;
     return (typeof result==='string'?JSON.parse(result):result).topics;
-  } catch { throw new Error('Cloudflare AI का उत्तर अधूरा था। Resume करें या स्थानीय मोड चुनें।'); }
+  } catch { return []; }
 }
 
 function cleanTopics(topics, page) {
-  if (!Array.isArray(topics)) throw new Error('Notes का प्रारूप सही नहीं था। Resume करें।');
-  return topics.filter(t=>typeof t.title==='string' && Array.isArray(t.bullets) && t.bullets.length)
+  if (!Array.isArray(topics)) return [];
+  return topics.filter(t=>t && typeof t.title==='string' && Array.isArray(t.bullets) && t.bullets.length)
     .map(t=>({id:randomUUID(),title:t.title.slice(0,200),page,bullets:t.bullets.filter(b=>typeof b==='string').slice(0,16),
-      questions:(Array.isArray(t.questions)?t.questions:[]).filter(q=>typeof q.question==='string' &&
+      questions:(Array.isArray(t.questions)?t.questions:[]).filter(q=>q && typeof q.question==='string' &&
         Array.isArray(q.options) && q.options.length===4 && new Set(q.options).size===4 &&
         q.options.every(o=>typeof o==='string' && o.trim()) && Number.isInteger(q.answer) && q.answer>=0 && q.answer<4)
         .map(q=>({...q,id:randomUUID(),explanation:String(q.explanation || '')}))}));
@@ -94,6 +95,7 @@ export function extractTopics(text, page) {
     }
   }
   if (group.bullets.length) groups.push(group);
+  if (!groups.length && isReadableText(text)) groups.push({title:`Page ${page}`,bullets:lines});
   const words = [...new Set(text.match(/[\p{L}][\p{L}\p{M}]{4,}/gu) || [])];
   return groups.map(g=>{
     const questions=[];
@@ -105,7 +107,7 @@ export function extractTopics(text, page) {
       const options=[...distractors]; options.splice(pos,0,w);
       questions.push({id:randomUUID(),question:s.replace(w,'_____'),options,answer:pos,explanation:s});
     }
-    return {id:randomUUID(),title:g.title,page,bullets:g.bullets,questions};
+    return {id:randomUUID(),title:g.title,page,bullets:g.bullets,questions,source:'local'};
   });
 }
 
@@ -135,20 +137,13 @@ export async function processPDF(bytes, context, previous, onProgress) {
       let added;
       {
         const p=await pdf.getPage(page);
-        const content=await p.getTextContent();
-        let text=content.items.map(i=>i.str+(i.hasEOL?'\n':' ')).join('');
-        if (text.trim().length<35) {
-          if (!ocr) ocr=await makeOCR();
-          const {createCanvas}=await import('@napi-rs/canvas');
-          const viewport=p.getViewport({scale:1.8});
-          const canvas=createCanvas(Math.ceil(viewport.width),Math.ceil(viewport.height));
-          await p.render({canvasContext:canvas.getContext('2d'),viewport,canvas}).promise;
-          text=(await ocr.recognize(canvas.toBuffer('image/png'))).data.text;
-        }
+        const text=await readPageText(p,async()=>ocr ||= await makeOCR());
         if (!text.trim()) added=[];
-        else if (context.engine==='cloudflare') added=cleanTopics(await askCloudflare(text,context),page);
-        else if (context.engine==='ollama') added=cleanTopics(await askOllama(text,context),page);
+        else if (context.engine==='cloudflare' || context.engine==='ollama')
+          added=cleanTopics(await (context.engine==='cloudflare'?askCloudflare(text,context):askOllama(text,context)),page);
         else added=extractTopics(text,page);
+        if (!added.length && isReadableText(text)) added=extractTopics(text,page);
+        p.cleanup();
       }
       if (!added.length) skippedPages.push(page);
       topics.push(...added); done=page;
