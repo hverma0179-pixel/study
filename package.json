@@ -1,0 +1,30 @@
+{
+  "name": "studynotes-ai",
+  "version": "1.0.0",
+  "description": "PDF revision notes and topic-wise practice workspace",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "^1.2.1",
+    "@supabase/supabase-js": "^2.121.0",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "@tesseract.js-data/hin": "^1.0.0",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "multer": "^2.5.0",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
+    "pg": "^8.23.1",
+    "tesseract.js": "^7.0.0"
+  }
+}

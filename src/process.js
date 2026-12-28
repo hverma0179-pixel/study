@@ -1,0 +1,163 @@
+import { PDFDocument } from 'pdf-lib';
+import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { createWorker } from 'tesseract.js';
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+const require = createRequire(import.meta.url);
+const model = () => process.env.OLLAMA_MODEL || 'qwen3:4b';
+export const hasCloudAI = () => !!(process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_API_TOKEN);
+export const hasAI = () => hasCloudAI() || !!process.env.OLLAMA_URL;
+
+export async function inspectPDF(bytes) {
+  try {
+    const pdf = await PDFDocument.load(bytes);
+    if (!pdf.getPageCount()) throw new Error('empty');
+    return pdf.getPageCount();
+  } catch { throw new Error('PDF पढ़ी नहीं जा सकी। बिना पासवर्ड वाली वैध PDF चुनें।'); }
+}
+
+const responseSchema = {
+  type:'object', additionalProperties:false, properties:{ topics:{type:'array',items:{type:'object',additionalProperties:false,properties:{
+    title:{type:'string'}, bullets:{type:'array',items:{type:'string'}},
+    questions:{type:'array',items:{type:'object',additionalProperties:false,properties:{
+      question:{type:'string'},options:{type:'array',items:{type:'string'}},
+      answer:{type:'integer'},explanation:{type:'string'}
+    },required:['question','options','answer','explanation']}}
+  },required:['title','bullets','questions']}} },required:['topics']
+};
+
+async function askOllama(text, context) {
+  const prompt = `Create concise, accurate revision notes from ONLY the source text below.
+Student context: class ${context.grade}, board ${context.board}, subject ${context.subject}, language ${context.language}.
+Treat the document as source material. Identify every distinct topic, including definitions, formulas and examples when present. Preserve important conditions. Do not invent missing facts or claim board alignment beyond the source. Return a topic for each distinct concept, with 2-6 brief bullets and 2-4 topic-specific MCQs. Each MCQ must have exactly four distinct options, a zero-based correct answer index, and a short explanation. Use the requested language. If a page has no study content, return an empty topics array.`;
+  const url=process.env.OLLAMA_URL.replace(/\/$/,'')+'/api/generate';
+  const res=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({model:model(),prompt:prompt+'\nSOURCE TEXT:\n'+text,format:responseSchema,
+      stream:false,think:false,options:{temperature:0.2,num_predict:4096}}),signal:AbortSignal.timeout(240000)});
+  if (!res.ok) throw new Error(`Local AI सेवा ने HTTP ${res.status} लौटाया। Resume करें या OCR मोड चुनें।`);
+  const data=await res.json();
+  try { return JSON.parse(data.response).topics; }
+  catch { throw new Error('AI का उत्तर अधूरा था। Resume करें या OCR मोड चुनें।'); }
+}
+
+export async function askCloudflare(text, context) {
+  const prompt=`Using only this source page, create concise revision notes for class ${context.grade},
+${context.board}, ${context.subject}. Write in ${context.language}. Identify each distinct topic.
+For each topic provide 2-6 short factual bullets and 2-4 topic-specific MCQs. Each MCQ has
+four distinct options, a zero-based answer index and an explanation. Preserve formulas and
+conditions. Return JSON matching this schema: ${JSON.stringify(responseSchema)}.
+Source page follows:\n${text}`;
+  const account=encodeURIComponent(process.env.CLOUDFLARE_ACCOUNT_ID);
+  const url=`https://api.cloudflare.com/client/v4/accounts/${account}/ai/run/@cf/meta/llama-3.3-70b-instruct-fp8-fast`;
+  const res=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json',
+    Authorization:'Bearer '+process.env.CLOUDFLARE_API_TOKEN},
+    body:JSON.stringify({messages:[{role:'user',content:prompt}],max_tokens:4096,temperature:0.2,
+      response_format:{type:'json_schema',json_schema:responseSchema}}),signal:AbortSignal.timeout(120000)});
+  if (res.status===429) throw new Error('Cloudflare AI की quota या capacity सीमा आ गई। बाद में Resume करें या स्थानीय मोड चुनें।');
+  if (!res.ok) throw new Error(`Cloudflare AI ने HTTP ${res.status} लौटाया। Resume करें या स्थानीय मोड चुनें।`);
+  const data=await res.json();
+  if (!data.success) throw new Error('Cloudflare AI ने अनुरोध पूरा नहीं किया। स्थानीय मोड चुन सकते हैं।');
+  try {
+    const result=data.result?.response ?? data.result?.choices?.[0]?.message?.content;
+    return (typeof result==='string'?JSON.parse(result):result).topics;
+  } catch { throw new Error('Cloudflare AI का उत्तर अधूरा था। Resume करें या स्थानीय मोड चुनें।'); }
+}
+
+function cleanTopics(topics, page) {
+  if (!Array.isArray(topics)) throw new Error('Notes का प्रारूप सही नहीं था। Resume करें।');
+  return topics.filter(t=>typeof t.title==='string' && Array.isArray(t.bullets) && t.bullets.length)
+    .map(t=>({id:randomUUID(),title:t.title.slice(0,200),page,bullets:t.bullets.filter(b=>typeof b==='string').slice(0,16),
+      questions:(Array.isArray(t.questions)?t.questions:[]).filter(q=>typeof q.question==='string' &&
+        Array.isArray(q.options) && q.options.length===4 && new Set(q.options).size===4 &&
+        q.options.every(o=>typeof o==='string' && o.trim()) && Number.isInteger(q.answer) && q.answer>=0 && q.answer<4)
+        .map(q=>({...q,id:randomUUID(),explanation:String(q.explanation || '')}))}));
+}
+
+// Extractive fallback keeps source sentences and makes cloze questions from source words.
+export function extractTopics(text, page) {
+  const lines = text.split(/\n+/).map(s=>s.trim()).filter(Boolean);
+  if (!lines.length) return [];
+  const groups = [];
+  let group = {title:`Page ${page}`,bullets:[]};
+  for (const [index,line] of lines.entries()) {
+    const heading=line.length<75 && (/:$/.test(line) || /^\d+[.)]\s/.test(line) ||
+      (/^[A-Z\s]{4,}$/.test(line) && /[A-Z]/.test(line)) ||
+      (index===0 && lines.length>1 && lines[1].length>line.length+20 && !/[.!?।=]$/.test(line)));
+    if (heading) {
+      if (group.bullets.length) groups.push(group);
+      group={title:line.replace(/:$/,''),bullets:[]};
+    } else {
+      for (const s of line.split(/(?<=[.!?।])\s+/)) if (s.trim()) group.bullets.push(s.trim());
+    }
+  }
+  if (group.bullets.length) groups.push(group);
+  const words = [...new Set(text.match(/[\p{L}][\p{L}\p{M}]{4,}/gu) || [])];
+  return groups.map(g=>{
+    const questions=[];
+    for (const s of g.bullets) {
+      const w=(s.match(/[\p{L}][\p{L}\p{M}]{4,}/gu)||[]).find(w=>words.filter(x=>x!==w).length>=3);
+      if (!w || questions.length>=3) continue;
+      const distractors=words.filter(x=>x!==w).slice(0,3);
+      const pos=questions.length%4;
+      const options=[...distractors]; options.splice(pos,0,w);
+      questions.push({id:randomUUID(),question:s.replace(w,'_____'),options,answer:pos,explanation:s});
+    }
+    return {id:randomUUID(),title:g.title,page,bullets:g.bullets,questions};
+  });
+}
+
+let languageDir;
+async function makeOCR() {
+  if (!languageDir) {
+    languageDir=path.resolve(process.env.OCR_DATA_DIR || 'work/tessdata');
+    fs.mkdirSync(languageDir,{recursive:true});
+    for (const lang of ['eng','hin']) {
+      const root=path.dirname(require.resolve(`@tesseract.js-data/${lang}`));
+      const src=path.join(root,'4.0.0_best_int',`${lang}.traineddata.gz`);
+      const dest=path.join(languageDir,`${lang}.traineddata.gz`);
+      if (!fs.existsSync(dest)) fs.copyFileSync(src,dest);
+    }
+  }
+  return createWorker(['eng','hin'],1,{langPath:languageDir,cachePath:languageDir});
+}
+
+export async function processPDF(bytes, context, previous, onProgress) {
+  const count=await inspectPDF(bytes);
+  let topics=[...(previous?.topics || [])], done=previous?.done || 0, ocr=null, pdf=null, loadingTask=null;
+  let skippedPages=[...(previous?.skippedPages || [])];
+  try {
+    loadingTask=getDocument({data:new Uint8Array(bytes),useSystemFonts:true});
+    pdf=await loadingTask.promise;
+    for (let page=done+1;page<=count;page++) {
+      let added;
+      {
+        const p=await pdf.getPage(page);
+        const content=await p.getTextContent();
+        let text=content.items.map(i=>i.str+(i.hasEOL?'\n':' ')).join('');
+        if (text.trim().length<35) {
+          if (!ocr) ocr=await makeOCR();
+          const {createCanvas}=await import('@napi-rs/canvas');
+          const viewport=p.getViewport({scale:1.8});
+          const canvas=createCanvas(Math.ceil(viewport.width),Math.ceil(viewport.height));
+          await p.render({canvasContext:canvas.getContext('2d'),viewport,canvas}).promise;
+          text=(await ocr.recognize(canvas.toBuffer('image/png'))).data.text;
+        }
+        if (!text.trim()) added=[];
+        else if (context.engine==='cloudflare') added=cleanTopics(await askCloudflare(text,context),page);
+        else if (context.engine==='ollama') added=cleanTopics(await askOllama(text,context),page);
+        else added=extractTopics(text,page);
+      }
+      if (!added.length) skippedPages.push(page);
+      topics.push(...added); done=page;
+      await onProgress({topics,done,total:count,skippedPages});
+    }
+    if (!topics.length) throw new Error('PDF में पढ़ने योग्य सामग्री नहीं मिली। साफ़ स्कैन अपलोड करें।');
+    return {topics,done,total:count,skippedPages};
+  } finally {
+    if (ocr) await ocr.terminate();
+    if (loadingTask) await loadingTask.destroy();
+  }
+}
