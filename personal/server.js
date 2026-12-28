@@ -7,10 +7,18 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { openPDF, renderPage } from './pdf.js';
 import { readWithVision, checkVision } from './vision.js';
+import { readWithGemini } from './gemini.js';
 
 const root=path.dirname(fileURLToPath(import.meta.url));
 const dataDir=path.resolve(process.env.PERSONAL_DATA_DIR||'work/personal');
 const model=process.env.PERSONAL_VISION_MODEL||'gemma3:4b';
+const geminiKey=process.env.GEMINI_API_KEY||'';
+const geminiModel=process.env.GEMINI_MODEL||'gemini-3.5-flash-lite';
+async function checkProvider(provider) {
+  if (provider==='gemini') return {ready:!!geminiKey,error:geminiKey?'':'GEMINI_API_KEY सेट करके ऐप फिर चलाएँ।'};
+  if (provider==='ollama') return checkVision(model);
+  return {ready:false,error:'Provider सही नहीं है।'};
+}
 const port=Number(process.env.PERSONAL_PORT)||3001;
 const docs=new Map(), running=new Set(), tasks=new Map();
 let queue=Promise.resolve();
@@ -32,7 +40,7 @@ for (const file of await fs.readdir(dataDir)) {
   } catch (error) {console.error('Could not load saved notes:',error.message);}
 }
 const summary=d=>({id:d.id,title:d.title,status:d.status,total:d.total,done:d.pages.length,
-  createdAt:d.createdAt,error:d.error,language:d.language});
+  createdAt:d.createdAt,error:d.error,language:d.language,provider:d.provider||'ollama'});
 function schedule(id) {
   if (running.has(id)) return;
   running.add(id);
@@ -45,7 +53,9 @@ function schedule(id) {
       opened=await openPDF(await fs.readFile(filename(id,'pdf')));
       for (let n=doc.pages.length+1;n<=opened.pdf.numPages;n++) {
         const image=await renderPage(opened.pdf,n);
-        const result=await readWithVision(image,{model,language:doc.language});
+        const result=doc.provider==='gemini'
+          ?await readWithGemini(image,{apiKey:geminiKey,model:geminiModel,language:doc.language})
+          :await readWithVision(image,{model,language:doc.language});
         doc.pages.push({number:n,...result});await save(doc);
       }
       doc.status='ready';await save(doc);
@@ -60,13 +70,14 @@ app.use(express.json({limit:'128kb'}));
 const route=fn=>(req,res,next)=>Promise.resolve(fn(req,res,next)).catch(next);
 const fail=(res,status,error)=>res.status(status).json({error});
 const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:100*1024*1024,files:1,fields:3}});
-app.get('/api/config',route(async(_req,res)=>res.json({...await checkVision(model),model,maxMB:100})));
+app.get('/api/config',route(async(_req,res)=>res.json({maxMB:100,defaultProvider:'gemini',
+  providers:{gemini:{...await checkProvider('gemini'),model:geminiModel},ollama:{...await checkProvider('ollama'),model}}})));
 app.get('/api/docs',(_req,res)=>res.json([...docs.values()].map(summary).sort((a,b)=>b.createdAt.localeCompare(a.createdAt))));
 app.get('/api/docs/:id',(req,res)=>{
   const doc=docs.get(req.params.id);return doc?res.json(doc):fail(res,404,'Notes नहीं मिले।');
 });
 app.post('/api/docs',upload.single('pdf'),route(async(req,res)=>{
-  const vision=await checkVision(model);
+  const provider=req.body?.provider||'gemini',vision=await checkProvider(provider);
   if (!vision.ready) return fail(res,503,vision.error);
   if (!req.file) return fail(res,400,'PDF चुनें।');
   let opened;
@@ -75,14 +86,14 @@ app.post('/api/docs',upload.single('pdf'),route(async(req,res)=>{
   if (!total||total>1000) return fail(res,400,'एक PDF में 1 से 1000 पेज चुनें।');
   const id=randomUUID(),language=['Hindi','English','Bilingual'].includes(req.body.language)?req.body.language:'Bilingual';
   const doc={id,title:String(req.body.title||req.file.originalname||'Notes').trim().slice(0,120),
-    language,total,pages:[],attempts:[],status:'queued',error:'',createdAt:new Date().toISOString()};
+    language,provider,total,pages:[],attempts:[],status:'queued',error:'',createdAt:new Date().toISOString()};
   await fs.writeFile(filename(id,'pdf'),req.file.buffer);await save(doc);docs.set(id,doc);schedule(id);
   res.status(202).json(summary(doc));
 }));
 app.post('/api/docs/:id/resume',route(async(req,res)=>{
   const doc=docs.get(req.params.id);
   if (!doc) return fail(res,404,'Notes नहीं मिले।');
-  const vision=await checkVision(model);
+  const vision=await checkProvider(doc.provider||'ollama');
   if (!vision.ready) return fail(res,503,vision.error);
   if (doc.status==='ready') return fail(res,400,'Notes पहले से तैयार हैं।');
   if (running.has(doc.id) && doc.status==='paused') await tasks.get(doc.id);
