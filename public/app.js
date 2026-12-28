@@ -197,7 +197,7 @@ function docView(d){
       <div class="progress"><i style="width:${progress}%"></i></div>${d.error?`<p class="notice">${esc(d.error)}</p><div class="toolbar">${button(t('resume'),'resume','','btn-primary',`data-id="${esc(d.id)}"`)}${['ollama','cloudflare'].includes(d.engine)?button(t('fallback'),'local','','btn-outline',`data-id="${esc(d.id)}"`):''}</div>`:''}</section>`}
     ${d.status==='ready'&&d.skippedPages?.length?`<p class="notice">No study text found on pages: ${esc(d.skippedPages.join(', '))}</p>`:''}
     <div class="stack">${(d.topics||[]).map((topic,i)=>`<section class="panel topic"><div class="topic-top"><div>
-      <span class="muted">${String(i+1).padStart(2,'0')} · ${t('page')} ${topic.page}</span><h3>${esc(topic.title)}</h3></div>
+      <span class="muted">${String(i+1).padStart(2,'0')} · ${t('page')} ${topic.page}${topic.source==='local'&&d.engine!=='local'?(lang==='hi'?' · स्थानीय नोट्स':' · Local notes'):''}</span><h3>${esc(topic.title)}</h3></div>
       ${topic.questionCount?button(t('topicQuiz'),'quiz-config','target','btn-outline',`data-id="${esc(d.id)}" data-topic="${esc(topic.id)}"`):''}</div>
       <ul>${topic.bullets.map(b=>`<li>${esc(b)}</li>`).join('')}</ul></section>`).join('')}</div>`;
 }
