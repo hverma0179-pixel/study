@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createStore } from './store.js';
 import { inspectPDF, processPDF, hasAI, hasCloudAI } from './process.js';
 import { sample } from './sample.js';
+import { installImports } from './imports.js';
 
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const hosted=!!process.env.DATABASE_URL;
@@ -27,7 +28,7 @@ for (const row of await store.list('doc')) {
 const app=express();
 app.disable('x-powered-by');
 app.use(express.json({limit:'128kb'}));
-const limitMB=Math.max(1,Math.min(100,Number(process.env.MAX_PDF_MB)||40));
+const limitMB=Math.max(1,Math.min(500,Number(process.env.MAX_PDF_MB)||100));
 const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:limitMB*1024*1024,files:1,fields:8}});
 const route=fn=>(req,res,next)=>Promise.resolve(fn(req,res,next)).catch(next);
 const fail=(res,status,message)=>res.status(status).json({error:message});
@@ -41,10 +42,11 @@ const publicDoc=d=>({...d,topics:(d.topics||[]).map(t=>({
 }))});
 const summary=d=>({id:d.id,name:d.name,grade:d.grade,board:d.board,subject:d.subject,
   status:d.status,engine:d.engine,done:d.done,total:d.total,createdAt:d.createdAt,
+  chunked:d.chunked,uploadComplete:d.uploadComplete,receivedPages:d.receivedPages,partCount:d.partCount,sourceSize:d.sourceSize,sourceName:d.sourceName,
   topicCount:d.topics?.length||0,questionCount:(d.topics||[]).reduce((n,t)=>n+(t.questions?.length||0),0),error:d.error});
 const getDoc=async(id,owner)=>id==='sample'?sample:(await store.get('doc',id,owner))?.payload;
 app.get('/health',(_req,res)=>res.json({ok:true}));
-app.get('/api/config',(_req,res)=>res.json({hosted,ai:hasAI(),cloudAI:hasCloudAI(),maxPdfMB:limitMB}));
+app.get('/api/config',(_req,res)=>res.json({hosted,ai:hasAI(),cloudAI:hasCloudAI(),ollamaAI:!!process.env.OLLAMA_URL,maxPdfMB:limitMB}));
 app.get('/api/sample',(_req,res)=>res.json(publicDoc(sample)));
 
 app.post('/api/auth/:action',route(async(req,res)=>{
@@ -103,8 +105,9 @@ app.get('/api/docs/:id',route(async(req,res)=>{
 }));
 app.get('/api/docs/:id/file',route(async(req,res)=>{
   const r=await store.get('doc',req.params.id,req.identity.id,true);
-  if (!r?.file_data) return fail(res,404,'PDF उपलब्ध नहीं है।');
-  res.type('application/pdf').attachment('study-notes.pdf').send(r.file_data);
+  const file=r?.file_data||(r?.payload.chunked?await imports.restoreFile(req.params.id,req.identity.id):null);
+  if (!file) return fail(res,404,'PDF उपलब्ध नहीं है।');
+  res.type('application/pdf').attachment('study-notes.pdf').send(file);
 }));
 
 const running=new Set();
@@ -132,13 +135,14 @@ function enqueue(id,owner) {
     }
   }).catch(()=>{}).finally(()=>running.delete(id));
 }
+const imports=installImports(app,{store,route,fail,event,summary,limitMB});
 app.post('/api/docs',upload.single('pdf'),route(async(req,res)=>{
   if (!req.file) return fail(res,400,'PDF चुनें।');
   const bytes=req.file.buffer;
   const total=await inspectPDF(bytes);
   const id=randomUUID(), owner=req.identity.id;
   const clean=(v,f)=>String(v||f).trim().slice(0,100)||f;
-  const engine=req.body.engine==='local' || !hasAI()?'local':hasCloudAI()?'cloudflare':'ollama';
+  const engine=req.body.engine==='local' || !hasAI()?'local':hasCloudAI()?(process.env.OLLAMA_URL?'pool':'cloudflare'):'ollama';
   const d={id,name:clean(req.body.name,'Study notes'),grade:clean(req.body.grade,'10'),
     board:clean(req.body.board,'MP Board'),subject:clean(req.body.subject,'General'),
     language:clean(req.body.language,'Hindi'),engine,status:'queued',total,done:0,topics:[],
@@ -152,6 +156,7 @@ app.post('/api/docs/:id/resume',route(async(req,res)=>{
   const row=await store.get('doc',req.params.id,req.identity.id);
   if (!row) return fail(res,404,'Notes नहीं मिले।');
   if (row.payload.status==='ready') return fail(res,400,'Notes पहले से तैयार हैं।');
+  if (row.payload.chunked) {await imports.resume(row.id,req.identity.id);return res.json({ok:true});}
   if (!running.has(row.id)) {
     const d={...row.payload,status:'queued',error:''};
     await store.put('doc',row.id,req.identity.id,d);
@@ -162,6 +167,10 @@ app.post('/api/docs/:id/resume',route(async(req,res)=>{
 app.post('/api/docs/:id/local',route(async(req,res)=>{
   const row=await store.get('doc',req.params.id,req.identity.id);
   if (!row || running.has(req.params.id)) return fail(res,400,'Notes अभी उपलब्ध नहीं हैं।');
+  if (row.payload.chunked) {
+    if (row.payload.status!=='paused') return fail(res,400,'पहले processing रुकने दें।');
+    await imports.resume(row.id,req.identity.id,true);return res.json({ok:true});
+  }
   const d={...row.payload,engine:'local',topics:[],skippedPages:[],done:0,status:'queued',error:''};
   await store.put('doc',row.id,req.identity.id,d);
   enqueue(row.id,req.identity.id);
@@ -175,7 +184,8 @@ function safeSession(s) {
 app.post('/api/tests/start',route(async(req,res)=>{
   const {docId,topicId}=req.body;
   const d=await getDoc(docId,req.identity.id);
-  if (!d || d.status!=='ready') return fail(res,400,'पहले तैयार notes चुनें।');
+  if (!d || (d.status!=='ready' && !(topicId!=='all' && d.topics?.some(t=>t.id===topicId))))
+    return fail(res,400,'पहले तैयार topic चुनें।');
   const topics=topicId==='all'?d.topics:d.topics.filter(t=>t.id===topicId);
   const questions=topics.flatMap(t=>t.questions||[]).slice(0,50);
   if (!questions.length) return fail(res,400,'इस topic में MCQ उपलब्ध नहीं हैं।');
@@ -231,7 +241,8 @@ app.get('/api/admin',route(async(req,res)=>{
     attempts:attempts.map(a=>{const {results,...r}=a.payload;return {...r,student:names[a.owner]||'Learner'};}),
     events:events.map(e=>({...e.payload,student:names[e.owner]||'Learner'}))});
 }));
-app.use(express.static(path.join(root,'public')));
+app.get('/vendor/pdf-lib.min.js',(_req,res)=>res.sendFile(path.join(root,'node_modules','pdf-lib','dist','pdf-lib.min.js')));
+app.use(express.static(path.join(root,'public'),{maxAge:'1h'}));
 app.get('/{*path}',(_req,res)=>res.sendFile(path.join(root,'public','index.html')));
 app.use((err,_req,res,_next)=>{
   if (err instanceof multer.MulterError) return fail(res,400,`PDF सीमा ${limitMB} MB है। छोटी PDF चुनें।`);
