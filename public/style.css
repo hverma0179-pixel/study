@@ -142,3 +142,17 @@ th{color:#627165;background:#f5f8f2;font-size:12px}
 @media(max-width:820px){.sidebar{position:fixed;left:-260px;top:0;width:240px;transition:left .2s;box-shadow:0 0 20px #213c2320}.sidebar.open{left:0}.menu-button{display:grid;place-items:center;padding:7px}.topbar{height:62px;padding:0 16px}.breadcrumb{margin-right:auto}.top-actions{gap:9px}main{padding:20px 16px}.hero h1{font-size:clamp(28px,5vw,42px)}.hero{min-height:230px}.desk{grid-template-columns:1fr 1fr}.sidebar.open~.mobile-overlay{display:block}}
 @media(max-width:560px){.hero{padding:22px;min-height:0}.hero-copy{width:100%}.hero-art{opacity:.22;width:55%;right:-10%;pointer-events:none}.hero h1{letter-spacing:-1.2px}.stats{gap:7px}.stat{display:block;padding:11px 9px}.stat-icon{width:32px;height:32px;margin-bottom:7px}.stat b{font-size:22px}.stat span:not(.stat-icon){font-size:11px}.desk{grid-template-columns:1fr}.breadcrumb span:first-child,.breadcrumb>.icon,.top-divider{display:none}.profile-button .avatar{width:30px;height:30px}.language{font-size:12px}.profile-button{font-size:12px;gap:5px}.section-head h2,.page-title{font-size:21px}.form-grid{grid-template-columns:1fr}.page-heading{align-items:flex-start}.doc-row{padding:13px}.modal{padding:18px}}
 @media print{.sidebar,.topbar,.btn,.footnote,.no-print,.toast{display:none!important}body,main{background:white!important;color:#111!important}main{padding:0;max-width:none}.panel{box-shadow:none;break-inside:avoid}.topic{margin-bottom:10px}}
+
+.personal-workspace .personal-columns{display:grid;grid-template-columns:minmax(220px,300px) minmax(0,1fr);gap:18px;align-items:start}
+.personal-workspace aside{display:grid;gap:14px}
+.personal-workspace .topic{margin:12px 0}
+.personal-workspace .toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:14px 0}
+.personal-workspace .personal-doc-button{display:block;width:100%;text-align:left;margin:5px 0;overflow-wrap:anywhere}
+.personal-workspace .personal-doc-button small{display:block;color:var(--muted)}
+.personal-workspace progress{width:100%;accent-color:var(--green);margin:10px 0}
+.personal-workspace pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.6;background:var(--pale);padding:12px;border-radius:10px}
+.personal-workspace details{margin:12px 0}
+.personal-workspace summary{cursor:pointer}
+.personal-workspace .option{display:flex;align-items:center;gap:10px;padding:10px;margin:8px 0}
+.personal-workspace .option input{width:auto}
+@media(max-width:820px){.personal-workspace .personal-columns{grid-template-columns:1fr}}
