@@ -19,9 +19,12 @@
           <label>नोट्स की भाषा
             <select name="language"><option>Bilingual</option><option>Hindi</option><option>English</option></select>
           </label>
+          <label>AI provider
+            <select name="provider" id="provider"><option value="gemini">Gemini</option><option value="ollama">Ollama (local)</option></select>
+          </label>
           <label>PDF चुनें <input name="pdf" type="file" accept=".pdf,application/pdf" required></label>
-          <p class="muted">हर पेज की तस्वीर इस कंप्यूटर पर चल रहे Ollama vision model से पढ़ी जाएगी।</p>
-          <button type="submit" id="submit">Vision model से नोट्स बनाएँ</button>
+          <p class="muted">Gemini चुनने पर पेज की तस्वीर Google को भेजी जाएगी। Ollama चुनने पर पढ़ना स्थानीय रहेगा। मुफ़्त Gemini tier में डेटा उत्पाद सुधार के लिए इस्तेमाल हो सकता है।</p>
+          <button type="submit" id="submit">नोट्स बनाएँ</button>
         </form>
       </section>
       <section class="card"><h2>मेरी PDF</h2><div id="library"></div></section>
