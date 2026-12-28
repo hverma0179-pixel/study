@@ -1,7 +1,7 @@
 const $=s=>document.querySelector(s);
 const make=(tag,text,cls)=>{const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el;};
 const workspace=$('#workspace'),library=$('#library');
-let selected=null,current=null,items=[],quiz=null,timer=null,toastTimer;
+let selected=null,current=null,items=[],quiz=null,timer=null,toastTimer,config=null;
 function message(text){const box=$('#message');box.textContent=text;box.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>box.classList.remove('show'),5000);}
 async function api(url,options={}){
   if(options.body && !(options.body instanceof FormData))options={...options,headers:{'Content-Type':'application/json'},body:JSON.stringify(options.body)};
@@ -107,13 +107,18 @@ $('#upload').onsubmit=async e=>{
     const file=form.elements.pdf.files[0];if(!file)throw new Error('PDF चुनें।');
     if(file.size>100*1024*1024)throw new Error('PDF 100 MB से बड़ी है।');
     const d=await api('/api/docs',{method:'POST',body:new FormData(form)});
-    form.reset();await list();await open(d.id);message('पेज पढ़ना शुरू हो गया।');
-  }catch(error){message(error.message);}finally{submit.disabled=false;}
+    form.reset();updateProvider();await list();await open(d.id);message('पेज पढ़ना शुरू हो गया।');
+  }catch(error){message(error.message);}finally{updateProvider();}
 };
+function updateProvider(){
+  const provider=config?.providers?.[$('#provider').value];
+  $('#config').textContent=provider?.ready?'तैयार · '+provider.model:(provider?.error||'Provider उपलब्ध नहीं है।');
+  $('#submit').disabled=!provider?.ready;
+}
+$('#provider').onchange=updateProvider;
 try{
-  const config=await api('/api/config');
-  $('#config').textContent=config.ready?'Vision model तैयार · '+config.model:config.error;
-  $('#submit').disabled=!config.ready;await list();
+  config=await api('/api/config');
+  $('#provider').value=config.defaultProvider;updateProvider();await list();
 }catch(error){message(error.message);}
 setInterval(async()=>{
   if(quiz||!items.some(d=>['queued','processing'].includes(d.status)))return;
