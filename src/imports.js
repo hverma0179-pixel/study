@@ -116,8 +116,11 @@ export function installImports(app,{store,route,fail,event,summary,limitMB}) {
     return Buffer.from(await out.save());
   }
   async function resume(id,owner,local=false) {
-    const d=await change(id,owner,x=>({...x,status:'queued',error:'',
-      ...(local?{engine:'local',topics:[],skippedPages:[],done:0,nextPart:0}:{})}));
+    const d=await change(id,owner,x=>{
+      const restart=local||(!x.topics?.length && x.done>=x.total);
+      return {...x,status:'queued',error:'',...(restart?{topics:[],skippedPages:[],done:0,nextPart:0}:{}),
+        ...(local?{engine:'local'}:{})};
+    });
     schedule(id,owner);
     return d;
   }
