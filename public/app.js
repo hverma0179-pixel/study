@@ -87,6 +87,8 @@ let lang=localStorage.getItem('study-lang')||(navigator.language.startsWith('hi'
 const t=k=>(lang==='hi'?hi:en)[k]||en[k]||k;
 let config={hosted:false,ai:false,maxPdfMB:40},profile=null,docs=[],sample=null,attempts=[],view='overview',currentDoc=null,quiz=null,quizTimer=null,pollTimer=null;
 let pending=null,authMode='login',toastTimer;
+const activeImports=new Set();
+const statusLabel=s=>s==='uploading'?(lang==='hi'?'अपलोड हो रहा है':'Uploading'):t(s);
 const navItems=[['overview','grid'],['notes','book'],['tests','clipboard'],['admin','chart']];
 function toast(msg){const el=$('#toast');el.textContent=msg;el.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.classList.remove('show'),4500);}
 const button=(label,action,ic='',cls='btn-primary',extra='')=>`<button type="button" class="btn ${cls}" data-action="${action}" ${extra}>${ic?icon(ic):''}${esc(label)}</button>`;
@@ -108,7 +110,7 @@ async function api(url,options={},retry=true){
     }
     localStorage.removeItem('study-session');profile=null;renderShell();
   }
-  if(!r.ok){let data={};try{data=await r.json();}catch{}throw new Error(data.error||`Request failed (${r.status})`);}
+  if(!r.ok){let data={};try{data=await r.json();}catch{}const error=new Error(data.error||`Request failed (${r.status})`);error.status=r.status;throw error;}
   const body=await r.text();
   if(!body.trim())throw new Error(`Server returned an empty response (HTTP ${r.status}). Please check Render logs.`);
   try{return JSON.parse(body);}
@@ -158,7 +160,7 @@ async function refreshLists(){
   [docs,attempts]=await Promise.all([api('/api/docs'),api('/api/attempts')]);
 }
 function docRow(d,isSample=false){
-  const status=d.status==='ready'?t('ready'):t(d.status);
+  const status=d.status==='ready'?t('ready'):statusLabel(d.status);
   return `<div class="doc-row"><span class="doc-icon">${icon('file')}</span><div class="doc-main"><strong>${esc(d.name)}</strong>
     <p>${isSample?esc(t('sampleNote')):`Class ${esc(d.grade)} · ${esc(d.board)} · ${esc(d.subject)}`} · ${d.topicCount??d.topics?.length??0} ${esc(t('topics'))}</p></div>
     <span class="tag ${d.status!=='ready'?'warn':''}">${esc(isSample?t('sample'):status)}</span>
@@ -193,8 +195,10 @@ function docView(d){
     <h1 class="page-title">${esc(d.name)}</h1><p class="page-sub">Class ${esc(d.grade)} · ${esc(d.board)} · ${esc(d.subject)} · ${esc(d.engine)}</p></div></div>
     ${d.status==='ready'?`<div class="toolbar no-print">${button(t('topicQuiz'),'quiz-config','target','btn-primary',`data-id="${esc(d.id)}" data-topic="all"`)}
       ${button(t('print'),'print','print','btn-outline')}${d.id!=='sample'?button(t('download'),'download','download','btn-outline',`data-id="${esc(d.id)}"`):''}</div>`:
-      `<section class="panel topic"><span class="tag warn">${esc(t(d.status))}</span><p class="muted">${d.done||0} / ${d.total} ${t('page')}</p>
-      <div class="progress"><i style="width:${progress}%"></i></div>${d.error?`<p class="notice">${esc(d.error)}</p><div class="toolbar">${button(t('resume'),'resume','','btn-primary',`data-id="${esc(d.id)}"`)}${['ollama','cloudflare'].includes(d.engine)?button(t('fallback'),'local','','btn-outline',`data-id="${esc(d.id)}"`):''}</div>`:''}</section>`}
+      `<section class="panel topic"><span class="tag warn">${esc(statusLabel(d.status))}</span><p class="muted">${d.done||0} / ${d.total} ${t('page')} · ${progress}%</p>
+      <div class="progress"><i style="width:${progress}%"></i></div>
+      ${d.chunked&&!d.uploadComplete?`<p class="muted">${lang==='hi'?'अपलोड हुए पेज':'Pages uploaded'} ${d.receivedPages||0} / ${d.total}</p>
+      ${!activeImports.has(d.id)?button(lang==='hi'?'अपलोड जारी रखें':'Continue upload','continue-upload','upload','btn-outline',`data-id="${esc(d.id)}"`):''}`:''}${d.error?`<p class="notice">${esc(d.error)}</p><div class="toolbar">${button(t('resume'),'resume','','btn-primary',`data-id="${esc(d.id)}"`)}${['ollama','cloudflare','pool'].includes(d.engine)?button(t('fallback'),'local','','btn-outline',`data-id="${esc(d.id)}"`):''}</div>`:''}</section>`}
     ${d.status==='ready'&&d.skippedPages?.length?`<p class="notice">No study text found on pages: ${esc(d.skippedPages.join(', '))}</p>`:''}
     <div class="stack">${(d.topics||[]).map((topic,i)=>`<section class="panel topic"><div class="topic-top"><div>
       <span class="muted">${String(i+1).padStart(2,'0')} · ${t('page')} ${topic.page}</span><h3>${esc(topic.title)}</h3></div>
@@ -215,6 +219,48 @@ function render(){if(view==='overview')$('#main').innerHTML=overview();else if(v
   else if(view==='doc')$('#main').innerHTML=docView(currentDoc);else if(view==='tests')$('#main').innerHTML=testsView();
   else if(view==='quiz')renderQuiz();else if(view==='result')renderResult();else if(view==='admin')loadAdmin();}
 
+// Split locally in a worker so the page remains responsive during PDF preparation.
+function workerRequest(worker,message) {
+  return new Promise((resolve,reject)=>{
+    const clear=()=>{worker.onmessage=null;worker.onerror=null;};
+    worker.onmessage=({data})=>{clear();data.error?reject(new Error(data.error)):resolve(data);};
+    worker.onerror=()=>{clear();reject(new Error('PDF worker could not start.'));};
+    worker.postMessage(message);
+  });
+}
+async function uploadStudyPDF(file,meta,existing=null) {
+  const worker=new Worker('/pdf-worker.js');
+  let id=existing?.id;
+  try {
+    const {total}=await workerRequest(worker,{type:'init',file,start:existing?.receivedPages||0,index:existing?.partCount||0});
+    if (existing && total!==existing.total) throw new Error('PDF page count does not match.');
+    if (!existing) {
+      const d=await post('/api/imports',{...meta,total,size:file.size,sourceName:file.name});
+      id=d.id;
+    }
+    activeImports.add(id);
+    await refreshLists();await openDoc(id);
+    while (true) {
+      const part=await workerRequest(worker,{type:'next'});
+      if (part.finished) break;
+      const body=new FormData();
+      body.append('pdf',new Blob([part.buffer],{type:'application/pdf'}),'part.pdf');
+      for (let attempt=0;;attempt++) {
+        try {await api('/api/imports/'+id+'/parts/'+part.index,{method:'POST',body});break;}
+        catch(e) {
+          if (attempt>=2 || (e.status && ![502,503,504].includes(e.status))) throw e;
+          await new Promise(r=>setTimeout(r,1000*2**attempt));
+        }
+      }
+    }
+    toast(lang==='hi'?'PDF अपलोड हो गई। नोट्स बन रहे हैं।':'PDF uploaded. Notes are being prepared.');
+  } finally {
+    worker.terminate();
+    if (id) {activeImports.delete(id);await refreshLists().catch(()=>{});
+      if(view==='doc'&&currentDoc?.id===id){currentDoc=await api('/api/docs/'+id).catch(()=>currentDoc);render();}}
+  }
+}
+
 function uploadModal(){
   const opts=(a,selected)=>a.map(v=>`<option ${v===selected?'selected':''} value="${esc(v)}">${esc(v)}</option>`).join('');
   modal(t('uploadTitle'),`<form id="uploadForm" class="form-stack">
@@ -225,7 +271,7 @@ function uploadModal(){
     <label>${t('language')}<select name="language">${opts(['Hindi','English','Bilingual'],lang==='hi'?'Hindi':'English')}</select></label></div>
     <label class="drop">${icon('upload')}<strong>${t('file')}</strong><input name="pdf" type="file" accept=".pdf,application/pdf" required></label>
     <p class="muted">${t('uploadHint')} Max ${config.maxPdfMB} MB.</p>
-    ${!config.ai?`<p class="notice">${t('noKey')}</p>`:`<label>${t('engine')}<select name="engine"><option value="auto">${t('auto')} · ${config.cloudAI?'Cloudflare AI':'Ollama'}</option><option value="local">${t('local')}</option></select></label>
+    ${!config.ai?`<p class="notice">${t('noKey')}</p>`:`<label>${t('engine')}<select name="engine"><option value="auto">${t('auto')} · ${config.cloudAI?(config.ollamaAI?'Cloudflare AI + Ollama':'Cloudflare AI'):'Ollama'}</option><option value="local">${t('local')}</option></select></label>
       ${config.cloudAI?`<p class="notice">${lang==='hi'?'AI मोड में PDF से निकला पाठ Cloudflare को भेजा जाएगा। निजी जानकारी न भेजें।':'AI mode sends extracted page text to Cloudflare. Avoid personal information.'}</p>`:''}`}
     <button class="btn btn-primary" type="submit">${icon('sparkles')}${t('generate')}</button></form>`);
 }
@@ -236,12 +282,12 @@ async function openDoc(id){
 }
 async function quizConfig(id,selected='all'){
   const d=id==='sample'?sample:await api('/api/docs/'+encodeURIComponent(id));
-  if(!d || d.status!=='ready') throw new Error('पहले notes तैयार होने दें।');
+  if(!d || (d.status!=='ready' && !d.topics?.some(x=>x.id===selected&&x.questionCount))) throw new Error('पहले topic तैयार होने दें।');
   const topics=d.topics.filter(x=>x.questionCount);
   if(!topics.length) throw new Error('इस PDF में MCQ उपलब्ध नहीं हैं।');
   modal(t('practice'),`<form id="quizForm" class="form-stack" data-id="${esc(id)}">
     <p class="muted">${esc(d.name)}</p><label>${t('chooseTopic')}<select name="topicId">
-    <option value="all" ${selected==='all'?'selected':''}>${t('allTopics')}</option>
+    ${d.status==='ready'?`<option value="all" ${selected==='all'?'selected':''}>${t('allTopics')}</option>`:''}
     ${topics.map(x=>`<option value="${esc(x.id)}" ${selected===x.id?'selected':''}>${esc(x.title)} (${x.questionCount})</option>`).join('')}</select></label>
     <label>${t('duration')}<input name="duration" type="number" min="1" max="60" value="5" required></label>
     <label style="display:flex;align-items:center"><input type="checkbox" name="negative"> ${t('negative')}</label>
@@ -334,8 +380,12 @@ document.addEventListener('submit',async e=>{
     }else if(f.id==='uploadForm'){
       const file=data.get('pdf');if(!file?.size)throw new Error(t('file'));
       if(file.size>config.maxPdfMB*1024*1024)throw new Error('PDF exceeds '+config.maxPdfMB+' MB.');
-      toast(t('loading'));const d=await api('/api/docs',{method:'POST',body:data});
-      await refreshLists();await openDoc(d.id);toast(t('queued'));
+      const meta=Object.fromEntries([...data].filter(([key])=>key!=='pdf'));
+      await uploadStudyPDF(file,meta);
+    }else if(f.id==='continueForm'){
+      const file=data.get('pdf'),d=await api('/api/docs/'+f.dataset.id);
+      if(!file?.size||file.size!==d.sourceSize||file.name!==d.sourceName)throw new Error(lang==='hi'?'वही मूल PDF चुनें।':'Choose the same original PDF.');
+      await uploadStudyPDF(file,{},d);
     }else if(f.id==='quizForm'){
       const session=await post('/api/tests/start',{docId:f.dataset.id,topicId:data.get('topicId'),
         duration:Number(data.get('duration'))*60,negative:data.has('negative')});
@@ -363,6 +413,10 @@ document.addEventListener('click',async e=>{
     }else if(a==='upload')requireProfile(uploadModal);
     else if(a==='practice')go('tests');
     else if(a==='open-doc')await openDoc(b.dataset.id);
+    else if(a==='continue-upload'){
+      const id=b.dataset.id;
+      modal(lang==='hi'?'अपलोड जारी रखें':'Continue upload',`<form id="continueForm" class="form-stack" data-id="${esc(id)}"><label>${t('file')}<input name="pdf" type="file" accept=".pdf,application/pdf" required></label><button class="btn btn-primary" type="submit">${lang==='hi'?'जारी रखें':'Continue'}</button></form>`);
+    }
     else if(a==='quiz-config')requireProfile(()=>quizConfig(b.dataset.id,b.dataset.topic));
     else if(a==='auth-toggle'){authMode=authMode==='login'?'signup':'login';profileModal();}
     else if(a==='signout'){
@@ -402,7 +456,7 @@ async function init(){
       }catch{sessionStorage.removeItem('study-quiz');}
     }
     pollTimer=setInterval(async()=>{
-      if(!profile||!docs.some(d=>['queued','processing'].includes(d.status)))return;
+      if(!profile||!docs.some(d=>['queued','processing','uploading'].includes(d.status)))return;
       try{
         await refreshLists();
         if(view==='doc'&&currentDoc?.id!=='sample'){currentDoc=await api('/api/docs/'+currentDoc.id);render();}
