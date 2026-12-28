@@ -6,7 +6,7 @@ PDF से पढ़ाई के छोटे नोट्स, टॉपिक 
 
 - हिन्दी और English इंटरफ़ेस, मोबाइल और डेस्कटॉप लेआउट।
 - नाम याद रखने वाला स्थानीय डेमो। Supabase जोड़ने पर अलग-अलग विद्यार्थियों के खाते और साझा एडमिन रिपोर्ट।
-- मूल PDF और बनाए गए नोट्स सहेजना, मूल PDF दोबारा डाउनलोड करना और नोट्स को प्रिंट या PDF में सहेजना।
+- PDF के पेज और बनाए गए नोट्स सहेजना, PDF दोबारा डाउनलोड करना और नोट्स को प्रिंट या PDF में सहेजना।
 - स्कैन PDF के लिए अंग्रेज़ी और हिन्दी OCR। पेज-दर-पेज प्रोसेसिंग, प्रगति, रुके हुए काम को फिर शुरू करना।
 - विषयवार चार विकल्पों वाले MCQ, समय सीमा, सही/गलत/छोड़े गए उत्तर, अंक और उत्तर की व्याख्या। चाहें तो गलत उत्तर पर 0.25 अंक काटें।
 - एडमिन में विद्यार्थियों, टेस्ट परिणामों और अपलोड/टेस्ट गतिविधियों के रिकॉर्ड।
@@ -37,7 +37,7 @@ npm start
 | `SUPABASE_ANON_KEY` | Supabase की anon/public key |
 | `ADMIN_EMAILS` | एडमिन बनने वाले खातों के ईमेल, comma से अलग |
 | `NODE_VERSION` | `24` |
-| `MAX_PDF_MB` | वैकल्पिक, डिफ़ॉल्ट 40 |
+| `MAX_PDF_MB` | वैकल्पिक, डिफ़ॉल्ट 100 |
 
 Render खुद `PORT` देता है। Supabase Auth के सामान्य email confirmation flow में प्रोजेक्ट का Site URL अपने Render वेबसाइट URL पर रखें। हर विद्यार्थी अपना नाम और email से account बनाए। एडमिन के लिए `ADMIN_EMAILS` में उसी account का email रखें। एडमिन रिपोर्ट में सभी खातों के रिकॉर्ड दिखाई देते हैं। बिना database configuration के स्थानीय डेमो Render पर स्थायी नहीं रहेगा।
 
@@ -81,3 +81,24 @@ Google Gemini API की वर्तमान शर्तें 18 वर्�
 ```sh
 npm test
 ```
+
+
+## तेज़ और क्रमिक PDF अपलोड
+
+ब्राउज़र एक worker में PDF को अधिकतम आठ पेज के हिस्सों में बाँटता है। बड़े हिस्से और छोटे किए जाते हैं। हर हिस्सा मिलते ही सर्वर उसे सहेजकर पढ़ना शुरू करता है। नोट्स और उपलब्ध विषयवार MCQ क्रमशः दिखाई देते हैं। अपलोड रुकने पर वही मूल फ़ाइल चुनकर बाकी पेज भेज सकते हैं। डाउनलोड में सहेजे हुए पेजों से PDF फिर बनती है, इसलिए मूल PDF के कुछ दस्तावेज़-स्तरीय विवरण या इंटरैक्टिव तत्व बदल सकते हैं।
+
+PDF.js टेक्स्ट पढ़ता है और स्कैन के लिए Tesseract OCR चलता है। बड़े स्कैन, AI की धीमी प्रतिक्रिया और मुफ़्त सर्वर की क्षमता से समय बढ़ सकता है। एक पेज का हिस्सा 12 MB से बड़ा होने पर उसे छोटा करना होगा। Render Free सेवा निष्क्रिय होने पर सो सकती है। यह बदलाव 502 या हर अपलोड के सफल होने की गारंटी नहीं देता। [Render Free सीमाएँ](https://render.com/docs/free)
+
+Cloudflare और Ollama दोनों configured हों तो दो तक AI अनुरोध साथ चल सकते हैं और एक प्रदाता विफल होने पर दूसरे से प्रयास होता है। Ollama के लिए अलग उपलब्ध मशीन या सेवा चाहिए। किसी भी मुफ़्त प्रदाता की quota लागू रहती है। Google Gemini API की वर्तमान शर्तें 18 वर्ष से कम उम्र के लिए लक्षित या उनके उपयोग की संभावना वाली साइटों पर उपयोग की अनुमति नहीं देतीं। [Google की शर्तें](https://aistudio.google.com/docs/terms)
+
+## Mailjet से confirmation email
+
+1. [Mailjet](https://www.mailjet.com/) में खाता बनाकर sender email को verify करें।
+2. Mailjet में Account settings → SMTP and SEND API settings से API Key और Secret Key लें।
+3. Supabase → Authentication → Email / SMTP Settings में Custom SMTP चालू करें। Sender email में verified email और sender name में StudyNest डालें।
+4. Host में `in-v3.mailjet.com`, Port में `587`, Username में Mailjet API Key और Password में Mailjet Secret Key भरें। Save करें।
+5. Supabase में Site URL को अपने Render URL पर रखें। एक नए email से signup करके confirmation जाँचें। Mailjet तथा Supabase की भेजने की सीमाएँ लागू रहती हैं। Secret Key को chat या GitHub में न डालें।
+
+[Mailjet SMTP guide](https://documentation.mailjet.com/hc/en-us/articles/360043229473-How-can-I-configure-my-SMTP-parameters) · [Supabase SMTP guide](https://supabase.com/docs/guides/auth/auth-smtp)
+
+कॉपी करने योग्य वेबसाइट निर्माण prompt के लिए PROJECT_PROMPT.md देखें।
